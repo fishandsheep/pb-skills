@@ -1,0 +1,10 @@
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+
+# generated film projects (created in your working dirs, not here)
+frames/
+out/
+audio/mix.wav
+pb-spec.md
