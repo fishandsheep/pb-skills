@@ -13,6 +13,7 @@
     const meta = V.TL.scenes[i];
     const sc = V.scenes[meta.id];
     resetState();
+    randomSeed(1); noiseSeed(1);
     const u = t - meta.t0;
     background(8);
     if (sc && sc.draw) sc.draw(t, u, meta);
@@ -22,7 +23,7 @@
 
   const snaps = [];
   V.snapshot = function (i) {
-    if (!snaps[i]) { const cv = document.createElement('canvas'); cv.width = V.W; cv.height = V.H; snaps[i] = { canvas: cv }; }
+    if (!snaps[i]) snaps[i] = createGraphics(V.W, V.H);
     const c = snaps[i].canvas.getContext('2d');
     c.clearRect(0, 0, V.W, V.H); c.drawImage(drawingContext.canvas, 0, 0, V.W, V.H);
     return snaps[i];
@@ -33,9 +34,18 @@
     const sc = V.TL.scenes;
     let i = sc.findIndex((s) => t >= s.t0 && t < s.t1);
     if (i < 0) i = t < 0 ? 0 : sc.length - 1;
+    if (V.TL.mode === '3d') {
+      V.world3d(t, sc[i], V.scenes[sc[i].id]);
+      return;
+    }
+    const half = j => Math.min(HALF,
+      (sc[j].t1 - sc[j].t0) / 2, (sc[j+1].t1 - sc[j+1].t0) / 2);
     let tr = null;
-    if (i < sc.length - 1 && t >= sc[i].t1 - HALF) tr = { a: i, b: i + 1, p: (t - (sc[i].t1 - HALF)) / (2 * HALF) };
-    else if (i > 0 && t < sc[i].t0 + HALF) tr = { a: i - 1, b: i, p: (t - (sc[i].t0 - HALF)) / (2 * HALF) };
+    for (const a of [i - 1, i]) {
+      if (a < 0 || a + 1 >= sc.length) continue;
+      const delta = t - sc[a].t1, h = half(a);
+      if (Math.abs(delta) < h) tr = { a, b: a + 1, p: 0.5 + delta / (2 * h) };
+    }
     if (!tr || V.noTransitions) { drawScene(i, t); return; }
     drawScene(tr.a, t); const snapA = V.snapshot(0);
     drawScene(tr.b, t); const snapB = V.snapshot(1);
@@ -119,15 +129,20 @@
 
   async function setup() {
     pixelDensity(1); createCanvas(V.W, V.H, WEBGL).parent('stage'); noLoop();
-    V.initBrushes();
     V.TL = await (await fetch('timeline.json')).json();
-    for (const s of V.TL.scenes) await loadScript(`/src/scenes/${s.id}.js`);
+    randomSeed(1); noiseSeed(1);
+    if (V.TL.mode !== "3d") V.initBrushes();
+    for (const s of V.TL.scenes) {
+      if (s.recipe && !s.custom) V.defineScene(s.id);
+      else await loadScript(`/src/scenes/${s.id}.js`);
+    }
     for (const s of V.TL.scenes) if (V.scenes[s.id] && V.scenes[s.id].init) await V.scenes[s.id].init(s);
     window.__ready = true;
   }
 
   function draw() {
-    translate(-width / 2, -height / 2); window.__lastError = null;
+    if (V.TL?.mode !== "3d") translate(-width / 2, -height / 2);
+    window.__lastError = null;
     try { V.frame(window.__T || 0); } catch (e) { window.__lastError = (e && e.stack) || String(e); console.error('frame error:', window.__lastError); }
   }
   window.setup = setup; window.draw = draw;

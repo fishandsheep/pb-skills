@@ -208,8 +208,13 @@
     const pose = o.pose || 'ride';
     const expr = o.expr || 'confident';
     const offBike = !!o.offBike;
-    const hipX = offBike ? 0 : anchors.saddle[0] + 6;
-    const hipY = offBike ? -110 : anchors.saddle[1] - 4 + (o.bob || 0) * 3;
+    // Sample by phase and film time so seeking never changes the pose.
+    const drive = offBike ? 0 : V.clamp(o.effort);
+    const stroke = o.crank * 2;
+    const breath = Math.sin(V.T * 2.6);
+    const wave = pose === 'ride' && !offBike ? V.clamp(o.wave) : 0;
+    const hipX = offBike ? 0 : anchors.saddle[0] + 6 + drive * 3 * Math.sin(o.crank);
+    const hipY = offBike ? -110 : anchors.saddle[1] - 4 + (o.bob || 0) * 3 - drive * 2.4 * Math.cos(stroke);
 
     let lean = 0.28, bodySway = 0;
     if (pose === 'pose' || pose === 'jojo') lean = -0.22;
@@ -220,6 +225,8 @@
     else if (pose === 'reach') lean = 0.28;
     else if (pose === 'bell') lean = 0.34;
 
+    const roll = drive * (0.043 * Math.sin(o.crank - 0.4) + 0.018 * Math.sin(stroke - 0.6));
+    lean += roll + 0.014 * breath - 0.14 * wave;
     const chestX = hipX + Math.sin(lean) * 74 + bodySway;
     const chestY = hipY - Math.cos(lean) * 74;
 
@@ -244,12 +251,12 @@
     }
 
     // Tail feathers
-    ctx.save(); ctx.translate(hipX - 18, hipY - 6); ctx.rotate(lean * 0.4 - 0.25 + Math.sin(V.T * 9) * 0.06);
+    ctx.save(); ctx.translate(hipX - 18, hipY - 6); ctx.rotate(lean * 0.4 - 0.25 + Math.sin(V.T * 9) * 0.06 + drive * 0.12 * Math.sin(stroke - 1.3));
     ctx.fillStyle = PAL.feather; ctx.strokeStyle = PAL.ink; ctx.lineWidth = 3.2;
     ctx.beginPath(); ctx.moveTo(0, -10); ctx.lineTo(-58, -24); ctx.lineTo(-42, -6); ctx.lineTo(-66, 4); ctx.lineTo(-40, 14); ctx.lineTo(-54, 25); ctx.lineTo(6, 16); ctx.closePath(); ctx.fill(); ctx.stroke();
     ctx.restore();
 
-    // Exact 2-bone IK wings (reach 176px > max 158px -> wings ALWAYS grip handlebars/bell!)
+    // Allow a little extra reach when the rider leans away from a fixed grip.
     const drawWing = (isFar) => {
       const sx = chestX + (isFar ? 14 : -6), sy = chestY - 6;
       let hx, hy, gripping = false;
@@ -274,7 +281,13 @@
         hx = isFar ? chestX + 40 : chestX - 34; hy = chestY + 46;
       }
 
-      const ik = V.ik(sx, sy, hx, hy, 88, 88, gripping ? 1 : (isFar ? -1 : 1));
+      const release = isFar ? 0 : wave;
+      if (release) {
+        hx = V.lerp(hx, chestX + 142 + 14 * Math.sin(V.T * 13), release);
+        hy = V.lerp(hy, chestY - 102, release) - 22 * Math.sin(Math.PI * release);
+      }
+      const bone = Math.max(88, Math.hypot(hx - sx, hy - sy) * 0.504);
+      const ik = V.ik(sx, sy, hx, hy, bone, bone, gripping ? 1 : (isFar ? -1 : 1));
       ctx.save(); ctx.lineJoin = 'round'; ctx.lineCap = 'round';
       ctx.strokeStyle = PAL.ink; ctx.lineWidth = 22; ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ik.ex, ik.ey); ctx.stroke();
       ctx.strokeStyle = isFar ? PAL.suitSh : PAL.suit; ctx.lineWidth = 16; ctx.beginPath(); ctx.moveTo(sx, sy); ctx.lineTo(ik.ex, ik.ey); ctx.stroke();
@@ -284,7 +297,13 @@
       ctx.translate(ik.ex, ik.ey); ctx.rotate(ang);
       ctx.fillStyle = isFar ? PAL.featherSh : PAL.feather; ctx.strokeStyle = PAL.ink; ctx.lineWidth = 3.2;
       ctx.beginPath(); ctx.moveTo(-4, -9); ctx.quadraticCurveTo(len * 0.55, -16, len - 4, -8);
-      if (gripping) ctx.arc(len, 0, 10, -Math.PI * 0.55, Math.PI * 0.55);
+      if (gripping) {
+        ctx.quadraticCurveTo(len + 11, -10, len + 10, -2);
+        ctx.lineTo(len + 10 + 9 * release, -2 - 5 * release);
+        ctx.lineTo(len + 10, 2);
+        ctx.lineTo(len + 10 + 8 * release, 2 + 5 * release);
+        ctx.quadraticCurveTo(len + 9, 10, len, 9);
+      }
       else { ctx.lineTo(len + 14, -7); ctx.lineTo(len + 5, -1); ctx.lineTo(len + 17, 4); ctx.lineTo(len + 4, 8); ctx.lineTo(len + 11, 14); }
       ctx.quadraticCurveTo(len * 0.5, 14, -4, 9); ctx.closePath(); ctx.fill(); ctx.stroke();
       ctx.restore();
@@ -293,7 +312,7 @@
 
     // Torso + themed outfit
     ctx.save(); ctx.translate(hipX, hipY); ctx.rotate(lean);
-    const flutter = Math.sin(V.T * 11) * 7;
+    const flutter = Math.sin(V.T * 11) * 7 + drive * 5 * Math.sin(stroke - 2);
     ctx.fillStyle = PAL.suitSh; ctx.strokeStyle = PAL.ink; ctx.lineWidth = 3.5;
     ctx.beginPath(); ctx.moveTo(-26, -12); ctx.quadraticCurveTo(-58, 12, -78, 32 + flutter); ctx.lineTo(-34, 40 + flutter * 0.5); ctx.lineTo(-6, 14); ctx.closePath(); ctx.fill(); ctx.stroke();
     ctx.fillStyle = PAL.suit; ctx.strokeStyle = PAL.ink; ctx.lineWidth = 3.8;
@@ -316,7 +335,8 @@
 
     // Neck, Head, Beak, Expressions, Theme Headwear
     ctx.save(); ctx.translate(6, -94);
-    ctx.rotate((pose === 'sad' || pose === 'bow' ? 0.34 : pose === 'pose' || pose === 'jojo' ? -0.18 : (o.headTilt || 0)) + Math.sin(V.T * 6) * 0.03);
+    ctx.rotate((pose === 'sad' || pose === 'bow' ? 0.34 : pose === 'pose' || pose === 'jojo' ? -0.18 : (o.headTilt || 0))
+      + o.nod - roll * 0.7 + drive * 0.03 * Math.sin(stroke - 1.1) + Math.sin(V.T * 6) * 0.03);
 
     ctx.fillStyle = PAL.feather; ctx.strokeStyle = PAL.ink; ctx.lineWidth = 3.6;
     ctx.beginPath(); ctx.moveTo(-16, 4); ctx.bezierCurveTo(-24, -22, -16, -48, -6, -62); ctx.lineTo(18, -58); ctx.bezierCurveTo(18, -32, 16, -12, 16, 4); ctx.closePath(); ctx.fill(); ctx.stroke();
@@ -359,9 +379,12 @@
     } else {
       const h = expr === 'shock' ? 10 : expr === 'smug' ? 4.8 : 7.2;
       ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.ellipse(ex, ey, 10, h, -0.08, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      ctx.save();
+      ctx.translate(2.4 * V.clamp(o.gaze, -1, 1), 0);
       ctx.fillStyle = expr === 'fierce' ? '#ff3d00' : PAL.eyeIris; ctx.beginPath(); ctx.arc(ex + 2.2, ey, expr === 'shock' ? 3.2 : 5, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = PAL.ink; ctx.beginPath(); ctx.arc(ex + 2.6, ey, expr === 'shock' ? 1.6 : 2.8, 0, Math.PI * 2); ctx.fill();
       ctx.fillStyle = '#ffffff'; ctx.beginPath(); ctx.arc(ex + 0.5, ey - 2, 1.7, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
       if (expr === 'smug') { ctx.fillStyle = PAL.featherSh; ctx.fillRect(ex - 11, ey - 9, 22, 7.5); ctx.beginPath(); ctx.moveTo(ex - 11, ey - 1.5); ctx.lineTo(ex + 11, ey - 1.5); ctx.stroke(); }
       if (expr === 'hype') { ctx.fillStyle = '#180a2e'; ctx.strokeStyle = PAL.gold; ctx.lineWidth = 2.5; ctx.beginPath(); ctx.moveTo(ex - 12, ey - 6); ctx.lineTo(ex + 16, ey - 8); ctx.lineTo(ex + 12, ey + 5); ctx.lineTo(ex - 10, ey + 4); ctx.closePath(); ctx.fill(); ctx.stroke(); }
       if (expr === 'shock') { ctx.fillStyle = '#8ceeff'; ctx.beginPath(); ctx.ellipse(ex - 18, ey - 10, 4, 7, 0, 0, Math.PI * 2); ctx.fill(); }
@@ -389,6 +412,7 @@
       pose: 'ride', expr: 'confident', offBike: false,
       vines: 0, ice: 0, auraColor: null, bellRing: 0, spinBlur: 0,
       bob: V.G.bob(V.T) * 0.5, danceSway: 0, danceArm: 0, danceStep: 0,
+      effort: 1, nod: 0, wave: 0, gaze: 0,
       headTilt: 0, alpha: 1, ghost: 0, wet: 0, groundShadow: true,
     }, opts);
 

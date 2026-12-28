@@ -8,3 +8,7 @@ frames/
 out/
 audio/mix.wav
 pb-spec.md
+
+# Python and Blender caches
+__pycache__/
+*.blend[0-9]

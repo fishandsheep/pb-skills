@@ -20,6 +20,7 @@ export function findChrome() {
 
 export async function launchBrowser({ width = 1920, height = 1080 } = {}) {
   const exe = findChrome();
+  const hardware = process.env.PB_WEBGL === 'hardware';
   const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jojo5-chrome-'));
   const args = [
     '--headless=new',
@@ -33,8 +34,8 @@ export async function launchBrowser({ width = 1920, height = 1080 } = {}) {
     '--ignore-gpu-blocklist',
     '--enable-webgl',
     '--use-gl=angle',
-    '--use-angle=swiftshader',
-    '--enable-unsafe-swiftshader',
+    ...(hardware ? ['--enable-gpu', '--use-angle=gl', '--disable-software-rasterizer']
+      : ['--use-angle=swiftshader', '--enable-unsafe-swiftshader']),
     '--hide-scrollbars',
     '--force-device-scale-factor=1',
     '--disable-renderer-backgrounding',
@@ -152,13 +153,26 @@ export async function launchBrowser({ width = 1920, height = 1080 } = {}) {
       const t0 = Date.now();
       while (Date.now() - t0 < timeoutMs) {
         const v = await this.evaluate(`Boolean(${expr})`);
-        if (v) return true;
+        if (v) {
+          if (hardware && expr.includes('__ready')) {
+            const renderer = await this.evaluate(`(() => {
+              const gl = window.drawingContext;
+              const ext = gl?.getExtension('WEBGL_debug_renderer_info');
+              return ext && gl.getParameter(ext.UNMASKED_RENDERER_WEBGL);
+            })()`);
+            console.log('WebGL renderer:', renderer);
+            if (!renderer || /swiftshader|llvmpipe|softpipe|software|lavapipe/i.test(renderer)) {
+              throw new Error('Hardware WebGL was requested but could not be verified');
+            }
+          }
+          return true;
+        }
         await new Promise((r) => setTimeout(r, 80));
       }
       throw new Error(`waitForFunction timed out: ${expr}`);
     },
     async screenshotPng() {
-      const { data } = await send('Page.captureScreenshot', { format: 'png', fromSurface: true });
+      const { data } = await send('Page.captureScreenshot', { format: 'png', fromSurface: true, optimizeForSpeed: true });
       return Buffer.from(data, 'base64');
     },
     async close() {

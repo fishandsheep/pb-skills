@@ -156,9 +156,21 @@ class AudioEngine:
         self.noise(t0, dur, gain, -0.3, seed=int(t0 * 10) + 1, env_mode="swell", lp_alpha=0.38, send=0.4)
         self.noise(t0, dur, gain, 0.3, seed=int(t0 * 10) + 2, env_mode="swell", lp_alpha=0.42, send=0.4)
 
+    reverb_taps = ((.067, .32), (.119, .24), (.187, .18), (.271, .12))
+
+    def end_reverb(self, start, end):
+        """Fade sends early enough for the last reflection to end at the cut."""
+        stop = int(end * self.sr)
+        delay = int(max(t for t, _ in self.reverb_taps) * self.sr)
+        fade = int(.04 * self.sr)
+        for i in range(max(int(start * self.sr), stop - delay - fade), stop):
+            level = max(0, (stop - delay - i - 1) / fade)
+            self.wL[i] *= level
+            self.wR[i] *= level
+
     def export_wav(self, out_wav):
-        taps = [(int(0.067 * self.sr), 0.32), (int(0.119 * self.sr), 0.24), (int(0.187 * self.sr), 0.18), (int(0.271 * self.sr), 0.12)]
-        for d, g in taps:
+        for seconds, g in self.reverb_taps:
+            d = int(seconds * self.sr)
             for i in range(d, self.n):
                 self.L[i] += self.wR[i - d] * g
                 self.R[i] += self.wL[i - d] * g

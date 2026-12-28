@@ -1,5 +1,5 @@
 // Multi-worker headless Chromium frame renderer (zero npm dependencies)
-// Usage: node tools/render.mjs [--from 0] [--to N] [--workers 4] [--dir frames] [--resume] [--every 1]
+// Usage: node tools/render.mjs [--from 0] [--to N] [--workers 4] [--dir frames] [--resume] [--every 1] [--sample]
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,6 +17,9 @@ const tl = JSON.parse(fs.readFileSync(path.join(pub, 'timeline.json'), 'utf8'));
 const FPS = tl.fps, TOTAL = Math.round(tl.duration * FPS);
 const from = +(args.from ?? 0), to = Math.min(TOTAL - 1, +(args.to ?? TOTAL - 1));
 const workers = +(args.workers ?? 4), every = +(args.every ?? 1);
+if (![workers, every].every(n => Number.isSafeInteger(n) && n > 0)) {
+  throw new Error('workers and every must be positive integers');
+}
 const dir = path.resolve(root, args.dir ?? 'frames');
 fs.mkdirSync(dir, { recursive: true });
 
@@ -33,63 +36,74 @@ const server = http.createServer((req, res) => {
 await new Promise((r) => server.listen(0, '127.0.0.1', r));
 const port = server.address().port;
 
+// A fresh serial page visits scene boundaries, transitions and mid-action in order.
+const samples = new Set([0, TOTAL - 1]);
+if (args.sample) {
+  for (const { t0, t1 } of tl.scenes) {
+    samples.add(Math.round(t0 * FPS));
+    samples.add(Math.round((t0 + t1) * FPS / 2));
+    samples.add(Math.round(t1 * FPS) - 1);
+  }
+}
 const frames = [];
 for (let i = from; i <= to; i += every) {
+  if (args.sample && !samples.has(i)) continue;
   if (args.resume && fs.existsSync(path.join(dir, `f${String(i).padStart(5, '0')}.png`))) continue;
   frames.push(i);
 }
 console.log(`rendering ${frames.length} frames (${from}..${to}, every ${every}) with ${workers} workers -> ${dir}`);
-let done = 0;
+let done = 0, next = 0;
 const failed = [], errFrames = [];
 const t0 = Date.now();
 
 async function worker(k) {
   const pg = await launchBrowser({ width: 1920, height: 1080 });
-  pg.on('Runtime.exceptionThrown', (p) => {
-    console.log(`[w${k} pageerror]`, p.exceptionDetails?.exception?.description || p.exceptionDetails?.text);
-  });
-  await pg.goto(`http://127.0.0.1:${port}/index.html${args.query ? '?' + args.query : ''}`);
-  await pg.waitForFunction('window.__ready === true', 60000);
+  try {
+    pg.on('Runtime.exceptionThrown', (p) => {
+      console.log(`[w${k} pageerror]`, p.exceptionDetails?.exception?.description || p.exceptionDetails?.text);
+    });
+    await pg.goto(`http://127.0.0.1:${port}/index.html${args.query ? '?' + args.query : ''}`);
+    await pg.waitForFunction('window.__ready === true', 60000);
 
-  for (let n = k; n < frames.length; n += workers) {
-    const i = frames[n];
-    const file = path.join(dir, `f${String(i).padStart(5, '0')}.png`);
-    let ok = false;
-    for (let attempt = 0; attempt < 3 && !ok; attempt++) {
-      try {
-        await pg.evaluate(`window.renderAt(${i / FPS})`);
-        const err = await pg.evaluate('window.__lastError');
-        if (err) {
-          console.log(`[w${k}] frame ${i} (t=${(i / FPS).toFixed(2)}) scene error: ${err}`);
-          errFrames.push(i);
+    while (next < frames.length) {
+      const i = frames[next++];
+      const file = path.join(dir, `f${String(i).padStart(5, '0')}.png`);
+      let ok = false;
+      for (let attempt = 0; attempt < 3 && !ok; attempt++) {
+        try {
+          const err = await pg.evaluate(`window.renderAt(${i / FPS}).then(() => window.__lastError)`);
+          if (err) {
+            console.log(`[w${k}] frame ${i} (t=${(i / FPS).toFixed(2)}) scene error: ${err}`);
+            errFrames.push(i);
+            break;
+          }
+          await fs.promises.writeFile(file + '.part', await pg.screenshotPng());
+          await fs.promises.rename(file + '.part', file);
+          ok = true;
+        } catch (e) {
+          console.log(`[w${k}] frame ${i} attempt ${attempt} failed: ${e.message.split('\n')[0]}`);
         }
-        fs.writeFileSync(file, await pg.screenshotPng());
-        ok = true;
-      } catch (e) {
-        console.log(`[w${k}] frame ${i} attempt ${attempt} failed: ${e.message.split('\n')[0]}`);
+      }
+      if (!ok) failed.push(i);
+      done++;
+      if (done % 60 === 0 || done === frames.length) {
+        const el = (Date.now() - t0) / 1000;
+        const rate = done / Math.max(0.01, el);
+        console.log(`${done}/${frames.length}  ${rate.toFixed(2)} fps  eta ${Math.round((frames.length - done) / Math.max(0.01, rate))}s`);
       }
     }
-    if (!ok) failed.push(i);
-    done++;
-    if (done % 60 === 0 || done === frames.length) {
-      const el = (Date.now() - t0) / 1000;
-      const rate = done / Math.max(0.01, el);
-      console.log(`${done}/${frames.length}  ${rate.toFixed(2)} fps  eta ${Math.round((frames.length - done) / Math.max(0.01, rate))}s`);
-    }
-  }
-  await pg.close();
-}
-
-await Promise.all(Array.from({ length: workers }, (_, k) => worker(k)));
-server.close();
-
-let filled = 0;
-for (let i = 0; i < TOTAL; i++) {
-  const f = path.join(dir, `f${String(i).padStart(5, '0')}.png`);
-  if (!fs.existsSync(f) && i > 0 && every === 1 && from === 0 && to === TOTAL - 1) {
-    fs.copyFileSync(path.join(dir, `f${String(i - 1).padStart(5, '0')}.png`), f);
-    filled++;
+  } finally {
+    await pg.close();
   }
 }
-console.log(`done in ${Math.round((Date.now() - t0) / 1000)}s; failed: ${failed.length ? failed.join(',') : 'none'}; scene errors: ${errFrames.length}; filled: ${filled}`);
-process.exit(0);
+
+try {
+  const jobs = Array.from({ length: Math.min(workers, frames.length) }, (_, k) => worker(k));
+  const results = await Promise.allSettled(jobs);
+  for (const result of results) if (result.status === 'rejected') throw result.reason;
+} finally {
+  server.close();
+}
+
+console.log(`done in ${Math.round((Date.now() - t0) / 1000)}s; failed: ${failed.length ? failed.join(',') : 'none'}; scene errors: ${errFrames.length}; filled: 0`);
+if (failed.length || errFrames.length) process.exitCode = 1;

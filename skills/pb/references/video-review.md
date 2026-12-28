@@ -1,0 +1,7 @@
+# Review the video first
+
+Use the encoded MP4 as the review source for both modes. Default to **zero exported review images**. Do not run screenshot loops, generate contact sheets, or inspect individual render PNGs by scene. The renderer still needs intermediate frames for encoding.
+
+1. Read the local `*.review.json` beside the video. Blender runs this check automatically. The 2D command is `python3 video_check.py out/film.mp4`. It decodes both streams and flags near-black video (0.25 s), near-static picture (0.75 s) and low audio (1 s). Times are in seconds from the start of the MP4. Add the preview start offset for the production time. An unmatched start runs to the end. Compare flags with intentional holds, fades and silence.
+2. Use direct video playback or a video-understanding tool when available and appropriate for the file's privacy. Do not upload a local film without authorization. Review motion, acting, camera cuts and sound timing in context. Start with one overview. Revisit only suspicious time windows, including a little lead-in and recovery. A clean detector report alone cannot validate anatomy, aesthetics or lip sync.
+3. If playback is unavailable or a specific defect needs closer inspection, use at most **three stills total per production** across preview and final unless the user requests more. Select them by timestamp from the MP4. Prefer a short clip for motion problems. If the user requires no screenshots, skip stills entirely. State what was checked and what remains uncertain.
